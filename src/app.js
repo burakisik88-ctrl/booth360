@@ -1,6 +1,6 @@
 (function(){
 "use strict";
-var VER="v0.9.6";
+var VER="v0.9.7";
 var E=B360E;
 function $(s){return document.querySelector(s)}
 var DEF={evt:"",sure:15,kamera:"user",kadraj:"genis916d",lastCam:"",camLog:"",camPick:{},mod:"editli",paket:"efektli",siteUrl:"",cldName:"rqhgtbvd",cldPreset:"booth_qr",muzikler:[],muzikSec:"",
@@ -9,6 +9,7 @@ var DEF={evt:"",sure:15,kamera:"user",kadraj:"genis916d",lastCam:"",camLog:"",ca
   flags:{zoom:1,flash:1,dbl:1,noise:0,du:1,renk:1,bant:1},
   kvkk:"Bu alanda çekilen videolar etkinlik boyunca saklanır ve yalnızca karekod ile size verilir.",
   otoDon:75, sayac:{}, wake:1, pin:"1234", krediTl:21.31, sesli:1, deneme:0, logoZorunlu:0, hamKart:1,
+  teslimKontrol:1, kuyrukDisk:1,
   ust:"OBSKURA 360", bas:"Etrafında *dönen* an", renk:"", markaLogo:0, zip:0,
   bantUstMod:"yok", bantUstTxt:"", bantAltMod:"yok", bantAltTxt:"",
   bantRenk:"F3EDE4", bantBoy:46, bantY:92, bantFont:"Montserrat", ayna:0,
@@ -1181,21 +1182,109 @@ function stopCam(){
 }
 function keepBlob(blob){try{if(lastBlobUrl)URL.revokeObjectURL(lastBlobUrl)}catch(e){}try{lastBlobUrl=URL.createObjectURL(blob)}catch(e){lastBlobUrl=""}}
 
+/* ---------- KALICI KUYRUK (IndexedDB) ----------
+   Yüklenemeyen video yalnız bellekte dururken sayfa yenilenince ya da Safari
+   sekmeyi düşürünce KAYBOLUYORDU. Artık çekim biter bitmez diske yazılıyor,
+   yükleme başarılı olunca siliniyor. Açılışta bekleyen kayıt varsa operatöre
+   söyleniyor. Tek slot: aynı anda tek çekim yapılabildiği için yeterli. */
+var KDB="booth360kuyruk", KST="videolar";
+function kdb(){
+  return new Promise(function(ok,no){
+    try{
+      var r=indexedDB.open(KDB,1);
+      r.onupgradeneeded=function(){try{r.result.createObjectStore(KST)}catch(e){}};
+      r.onsuccess=function(){ok(r.result)};
+      r.onerror=function(){no(r.error||new Error("idb açılmadı"))};
+    }catch(e){no(e)}
+  });
+}
+function kuyrukYaz(blob){
+  return kdb().then(function(db){return new Promise(function(ok,no){
+    var t=db.transaction(KST,"readwrite");
+    t.objectStore(KST).put({blob:blob,evt:S.evt||"",slug:evSlug(),deneme:!!S.deneme,zaman:Date.now()},"son");
+    t.oncomplete=function(){ok(1)};t.onerror=function(){no(t.error)};
+  })});
+}
+function kuyrukOku(){
+  return kdb().then(function(db){return new Promise(function(ok,no){
+    var t=db.transaction(KST,"readonly"),g=t.objectStore(KST).get("son");
+    g.onsuccess=function(){ok(g.result||null)};g.onerror=function(){no(g.error)};
+  })});
+}
+function kuyrukSil(){
+  return kdb().then(function(db){return new Promise(function(ok){
+    var t=db.transaction(KST,"readwrite");t.objectStore(KST).delete("son");
+    t.oncomplete=function(){ok(1)};t.onerror=function(){ok(0)};
+  })}).catch(function(){return 0});
+}
+function kuyrukNotYaz(k){
+  var n=$("#kuyrukNot");if(!n)return;
+  if(!k){n.hidden=true;return}
+  var d=new Date(k.zaman||Date.now());
+  var s=("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2);
+  var m=n.querySelector(".kmetin");
+  if(m)m.textContent="Yüklenmemiş 1 video var — «"+(k.evt||"etkinlik")+"», "+s+
+    ". İnternet geldiyse yükle; silersen video gider.";
+  n.hidden=false;
+}
+function kuyrukBasla(){
+  if(S.kuyrukDisk===0)return Promise.resolve(null);
+  return kuyrukOku().then(function(k){
+    if(!k||!k.blob)return null;
+    bekleyen=k.blob;kuyrukNotYaz(k);return k;
+  }).catch(function(){return null});
+}
+/* ---------- TESLİM DOĞRULAMASI ----------
+   Doğrudan karekod modunda misafire adres veriliyordu ama o adresin bulutta
+   gerçekten üretilip üretilemediğine BAKILMIYORDU: kalıcı bir hata varsa
+   (bozuk katman, geçersiz dönüşüm, kredi/hesap sorunu) misafir çalışmayan bir
+   karekodla gidiyor, operatör bunu hiç öğrenmiyordu.
+   Tek HEAD isteği:
+     200/206            → hazır
+     423/425/429/5xx    → HENÜZ hazırlanıyor; sorun değil, izleme sayfası bekler
+     diğer 4xx          → KALICI hata → ham videoya düş (dönüşüm yok, 0 kredi)
+     ağ hatası/zaman aşımı → karar verme; bizim internetimiz yok olabilir */
+function teslimKontrol(url){
+  if(S.teslimKontrol===0||!url)return Promise.resolve("atlandi");
+  return new Promise(function(ok){
+    var bitti=false,z=setTimeout(function(){if(!bitti){bitti=true;ok("bilinmiyor")}},4000);
+    try{
+      fetch(url,{method:"HEAD",cache:"no-store"}).then(function(r){
+        if(bitti)return;bitti=true;clearTimeout(z);
+        if(r.status===200||r.status===206)ok("hazir");
+        else if(r.status===423||r.status===425||r.status===429||r.status>=500)ok("hazirlaniyor");
+        else ok("hata "+r.status);
+      }).catch(function(){if(!bitti){bitti=true;clearTimeout(z);ok("bilinmiyor")}});
+    }catch(e){bitti=true;clearTimeout(z);ok("bilinmiyor")}
+  });
+}
+/* Dönüşümsüz, her zaman çalışan ham video — düşüş hedefi */
+function ciplakSpec(){
+  if(!curVid)return null;
+  return {c:S.cldName,p:curVid.pid,v:curVid.ver,t:"ham",d:curVid.dur,
+          o:Object.assign({},S.flags,{logo:0,bant:0})};
+}
+var hamDus=0;   /* bu oturumda kaç teslim ham videoya düştü */
+
 /* ---------- YÜKLEME ---------- */
 var curVid=null; /* {pid,ver,dur} */
-var bekleyen=null;   /* yüklenemeyen video burada durur — KAYBOLMAZ */
+var bekleyen=null;   /* yüklenemeyen video burada durur — KAYBOLMAZ (diske de yazılır) */
 function uploadVideo(blobIn,deneme){
   go("upload");
   var blob=blobIn||new Blob(chunks,{type:chunks[0]?chunks[0].type:"video/webm"});
   bekleyen=blob;deneme=deneme||1;
   chunks=[];                                   /* bellek şişmesin */
   keepBlob(blob);
+  /* taze çekim: sayfa yenilense bile kaybolmasın diye önce diske */
+  if(S.kuyrukDisk!==0&&!blobIn){try{kuyrukYaz(blob).catch(function(){})}catch(e){}}
   $("#upNote").textContent="Video buluta yükleniyor…"+(deneme>1?(" (deneme "+deneme+")"):"");
   $("#upBar").style.width="10%";$("#upTekrar").hidden=true;
   var kls=S.deneme?"booth360/_deneme":("booth360/"+evSlug());
   cldUpload(blob,"video",{folder:kls,tags:(S.deneme?"deneme-360":(evSlug()+"-360"))},function(p){$("#upBar").style.width=Math.round(10+80*p)+"%"})
     .then(function(j){
       bekleyen=null;
+      try{kuyrukSil()}catch(e){}
+      try{kuyrukNotYaz(null)}catch(e){}
       curVid={pid:j.public_id,ver:j.version,dur:+j.duration||S.sure};
       $("#upBar").style.width="100%";mesgul=false;recBusy=false;
       muzikAcik=!!(S.muzikSec||Object.keys(S.tplMusic).length);
@@ -1214,19 +1303,29 @@ function uploadVideo(blobIn,deneme){
 /* Tek teslim yolu: şablonu uygula, karekodu çiz, bitti ekranına git. */
 function teslimEt(tid){
   lastUrl=tplUrl(tid);lastPage=pageUrl(tid);
-  $("#doneNote").textContent=S.qrMod==="mp4"
-    ? "Kamerayı karekoda tut, videon telefonuna insin."
-    : "Kamerayı karekoda tut — sayfa açılır: kaydet ya da paylaş.";
+  /* Karekodu vermeden önce videonun bulutta üretilebildiğini doğrula;
+     kalıcı hata varsa misafiri boş çevirmek yerine ham videoyu ver. */
+  teslimKontrol(lastUrl).then(function(d){
+    var dustu=false,sp=null;
+    if(d.indexOf("hata")===0&&tid!=="ham"&&(sp=ciplakSpec())){
+      lastUrl=E.url(sp);lastPage=pageBase()+"v.html#"+E.encode(sp);
+      selTpl={id:"ham",n:"Ham video",e:"🎥"};hamDus++;dustu=true;
+    }
+    teslimCiz(dustu,d);
+  });
+}
+function teslimCiz(dustu,durum){
   if(!S.deneme)sayacArt("teslim");
   /* KAREKOD OKUNABİLİRLİĞİ: mp4 modunda karekod tüm dönüşüm zincirini taşır.
      Bant yazısı + logo + müzik katmanlarıyla adres 800+ karaktere çıkıyor ve
      telefon kamerası karekodu okuyamıyor. Uzunsa sessizce sayfa moduna düş —
      misafirin karekodu okuyamaması en kötü sonuç. (qrtest, 16 Eyl 2026) */
-  var hedef=(S.qrMod==="mp4")?lastUrl:lastPage;
-  if(S.qrMod==="mp4"&&hedef&&hedef.length>480&&lastPage){
-    hedef=lastPage;
-    $("#doneNote").textContent="Kamerayı karekoda tut — sayfa açılır: kaydet ya da paylaş.";
-  }
+  var mp4=(S.qrMod==="mp4"),hedef=mp4?lastUrl:lastPage;
+  if(mp4&&hedef&&hedef.length>480&&lastPage){hedef=lastPage;mp4=false}
+  var not=mp4?"Kamerayı karekoda tut, videon telefonuna insin."
+             :"Kamerayı karekoda tut — sayfa açılır: kaydet ya da paylaş.";
+  if(dustu)not="⚠ Şablon bulutta hazırlanamadı ("+durum+") — misafire HAM video verildi. "+not;
+  $("#doneNote").textContent=not;
   qrHedef=hedef;
   drawQR(hedef);
   otherGoster();
@@ -1243,7 +1342,13 @@ function upFail(m,deneme){
   $("#upBar").style.width="0%";$("#upTekrar").hidden=false;
 }
 $("#upTekrarBtn").onclick=function(){if(bekleyen)uploadVideo(bekleyen,1)};
-$("#upVazgec").onclick=function(){bekleyen=null;mesgul=false;recBusy=false;go("attract")};
+$("#upVazgec").onclick=function(){bekleyen=null;try{kuyrukSil()}catch(e){}try{kuyrukNotYaz(null)}catch(e){}mesgul=false;recBusy=false;go("attract")};
+/* açılıştaki "bekleyen video" şeridi */
+(function(){
+  var y=$("#kuyrukYukle"),s=$("#kuyrukSilBtn");
+  if(y)y.onclick=function(){if(bekleyen){kuyrukNotYaz(null);uploadVideo(bekleyen,1)}};
+  if(s)s.onclick=function(){bekleyen=null;try{kuyrukSil()}catch(e){}kuyrukNotYaz(null)};
+})();
 
 /* ---------- ŞABLON → SPEC → URL ---------- */
 var muzikAcik=false,selTpl=null,lastUrl="",lastPage="";
@@ -1269,6 +1374,7 @@ function fxProbe(cb){
   });
 }
 try{fxProbe()}catch(e){}
+try{kuyrukBasla()}catch(e){}
 /* FX videosu yüklü değilse o şablon FX'siz kurulur (render kırılmasın) */
 function fxOk(tid){
   if(paketOf()!=="efektli")return false; /* efektsiz paket: FX katmanı hiç eklenmez */
@@ -1423,6 +1529,6 @@ window.B360={VER:VER,S:S,save:save,evSlug:evSlug,E:E,mkSpec:mkSpec,tplUrl:tplUrl
   setVid:function(v){curVid=v},muzik:function(a){muzikAcik=a},buildStyleGrid:buildStyleGrid,openPreview:openPreview,
   last:function(){return {url:lastUrl,page:lastPage,qr:qrHedef}},fillAdmin:fillAdmin,keepBlob:keepBlob,openCal:openCal,
   galeriUrl:galeriUrl,raporUrl:raporUrl,sayacMetin:sayacMetin,bulutSayim:bulutSayim,paketOf:paketOf,pageBase:pageBase,
-  maliyetMetin:maliyetMetin,ayarKod:ayarKod,ayarBag:ayarBag,ayarUygula:ayarUygula,snTl:snTl,PINK:PINK,kKodu:kKodu,logoVar:logoVar,bayatAd:bayatAd,bantMetin:bantMetin,bantAlan:bantAlan,bantUyari:bantUyari,tasmaUyari:tasmaUyari,bantRenkYaz:bantRenkYaz,BANT_RENKLER:BANT_RENKLER,parcaYaz:parcaYaz,bantParcaVar:bantParcaVar,bantGorVar:bantGorVar,cerceveYaz:cerceveYaz,cerceveOlc:cerceveOlc,cerceveYukle:cerceveYukle,markaRenkYaz:markaRenkYaz,teslimEt:teslimEt,onizleYaz:onizleYaz,camCands:camCands,tumCands:tumCands,isoGun:isoGun,applyBrand:applyBrand,
-  tani:function(){return {ekran:cur,mesgul:mesgul,bekleyen:!!bekleyen,sayac:S.sayac||{},oto:+S.otoDon||0,ayarGeldi:AYAR_GELDI,deneme:!!S.deneme}}};
+  maliyetMetin:maliyetMetin,ayarKod:ayarKod,ayarBag:ayarBag,ayarUygula:ayarUygula,snTl:snTl,PINK:PINK,kKodu:kKodu,logoVar:logoVar,bayatAd:bayatAd,bantMetin:bantMetin,bantAlan:bantAlan,bantUyari:bantUyari,tasmaUyari:tasmaUyari,bantRenkYaz:bantRenkYaz,BANT_RENKLER:BANT_RENKLER,parcaYaz:parcaYaz,bantParcaVar:bantParcaVar,bantGorVar:bantGorVar,cerceveYaz:cerceveYaz,cerceveOlc:cerceveOlc,cerceveYukle:cerceveYukle,markaRenkYaz:markaRenkYaz,teslimEt:teslimEt,teslimKontrol:teslimKontrol,ciplakSpec:ciplakSpec,kuyrukYaz:kuyrukYaz,kuyrukOku:kuyrukOku,kuyrukSil:kuyrukSil,kuyrukBasla:kuyrukBasla,onizleYaz:onizleYaz,camCands:camCands,tumCands:tumCands,isoGun:isoGun,applyBrand:applyBrand,
+  tani:function(){return {ekran:cur,mesgul:mesgul,bekleyen:!!bekleyen,sayac:S.sayac||{},oto:+S.otoDon||0,ayarGeldi:AYAR_GELDI,deneme:!!S.deneme,hamDus:hamDus,kuyrukDisk:S.kuyrukDisk!==0}}};
 })();
