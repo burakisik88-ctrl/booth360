@@ -5,7 +5,7 @@
 cd "$(dirname "$0")/.."
 [ -f test/tiny.mp4 ] || { echo "EKSİK: test/tiny.mp4 (testlerin deneme videosu) — takım çalıştırılamaz."; exit 1; }
 T=0;G=0;FAIL="";YOK=""
-for f in test/t360v2.py test/t360saha.py test/t360ticari.py test/t360onkontrol.py test/t360marka.py test/t360ayrim.py test/t360kalite.py test/t360bant.py test/t360saha2.py test/t360bantgorsel.py test/t360bantparca.py test/qrtest.py; do
+for f in test/t360v2.py test/t360saha.py test/t360ticari.py test/t360onkontrol.py test/t360marka.py test/t360ayrim.py test/t360kalite.py test/t360bant.py test/t360saha2.py test/t360bantgorsel.py test/t360bantparca.py test/t360teslim.py test/qrtest.py; do
   b=$(basename "$f")
   if [ ! -f "$f" ]; then printf "%-26s %s\n" "$b" "DOSYA YOK"; YOK="$YOK $b"; continue; fi
   out=$(timeout 600 python3 "$f" 2>&1)
